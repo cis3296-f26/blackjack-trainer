@@ -124,14 +124,17 @@ export default function TrainerView({
   const [countGuess, setCountGuess] = useState('');
   const [countFeedback, setCountFeedback] = useState<TrainerFeedback | null>(null);
   const [countStreak, setCountStreak] = useState(0);
+  const [verifiedRound, setVerifiedRound] = useState<GameState['lastRound']>(null);
 
   // Speed flash drill state
-  const [speedRunning, setSpeedRunning] = useState(false);
   const [speedIntervalMs, setSpeedIntervalMs] = useState(1200);
-  const [speedCard, setSpeedCard] = useState<CardType | null>(null);
-  const [speedCount, setSpeedCount] = useState(0);
-  const [speedCardsSeen, setSpeedCardsSeen] = useState(0);
-  const [speedCheckpoint, setSpeedCheckpoint] = useState(false);
+  const [speedDrill, setSpeedDrill] = useState({
+    running: false,
+    card: null as CardType | null,
+    count: 0,
+    cardsSeen: 0,
+    checkpoint: false,
+  });
 
   const shoe = shoeStatus(state);
   const holeDown = state.phase === 'playerTurn';
@@ -166,29 +169,34 @@ export default function TrainerView({
     }
   }, [state.phase, state.playerHand.length, state.splitHands.length]);
 
+  function stepSpeedDrill(startIfStopped = false) {
+    const next = randomCard();
+    setSpeedDrill((prev) => {
+      const nextSeen = prev.cardsSeen + 1;
+      const hitCheckpoint = nextSeen % 10 === 0;
+      return {
+        running: hitCheckpoint ? false : startIfStopped || prev.running,
+        card: next,
+        count: prev.count + hiLoValue(next),
+        cardsSeen: nextSeen,
+        checkpoint: hitCheckpoint,
+      };
+    });
+  }
+
   // Speed drill interval timer
   useEffect(() => {
-    if (mode !== 'speed-count' || !speedRunning || speedCheckpoint) return;
+    if (mode !== 'speed-count' || !speedDrill.running || speedDrill.checkpoint) return;
 
     const timer = window.setInterval(() => {
-      const next = randomCard();
-      setSpeedCard(next);
-      setSpeedCount((c) => c + hiLoValue(next));
-      setSpeedCardsSeen((seen) => {
-        const nextSeen = seen + 1;
-        if (nextSeen % 10 === 0) {
-          setSpeedRunning(false);
-          setSpeedCheckpoint(true);
-        }
-        return nextSeen;
-      });
+      stepSpeedDrill();
     }, speedIntervalMs);
 
     return () => window.clearInterval(timer);
-  }, [mode, speedRunning, speedCheckpoint, speedIntervalMs]);
+  }, [mode, speedDrill.running, speedDrill.checkpoint, speedIntervalMs]);
 
   const activeRunningCount =
-    mode === 'speed-count' ? speedCount : bankedCount + currentHandDelta;
+    mode === 'speed-count' ? speedDrill.count : bankedCount + currentHandDelta;
   const decksRemaining = Math.max(0.5, shoe.remaining / 52);
   const trueCount = calculateTrueCount(activeRunningCount, shoe.remaining);
   const betAdvice = recommendedBetUnits(trueCount);
@@ -241,6 +249,10 @@ export default function TrainerView({
     const parsed = Number.parseInt(countGuess.trim(), 10);
     if (Number.isNaN(parsed)) return;
 
+    if (mode === 'table-count' && state.phase === 'done' && state.lastRound) {
+      setVerifiedRound(state.lastRound);
+    }
+
     const isCorrect = parsed === activeRunningCount;
     if (isCorrect) {
       setCountStreak((s) => s + 1);
@@ -248,8 +260,8 @@ export default function TrainerView({
         correct: true,
         message: `Spot on! Running Count is ${formatSigned(activeRunningCount)} (True Count: ${formatSigned(trueCount)}). ${betAdvice.advice}`,
       });
-      if (mode === 'speed-count' && speedCheckpoint) {
-        setSpeedCheckpoint(false);
+      if (mode === 'speed-count' && speedDrill.checkpoint) {
+        setSpeedDrill((prev) => ({ ...prev, checkpoint: false }));
       }
     } else {
       setCountStreak(0);
@@ -261,17 +273,30 @@ export default function TrainerView({
     setCountGuess('');
   }
 
+  function handleToggleSpeedDrill() {
+    if (speedDrill.checkpoint) return;
+    if (speedDrill.running) {
+      setSpeedDrill((prev) => ({ ...prev, running: false }));
+      return;
+    }
+    stepSpeedDrill(true);
+  }
+
   function resetSpeedDrill() {
-    setSpeedRunning(false);
-    setSpeedCheckpoint(false);
-    setSpeedCard(null);
-    setSpeedCount(0);
-    setSpeedCardsSeen(0);
+    setSpeedDrill({
+      running: false,
+      card: null,
+      count: 0,
+      cardsSeen: 0,
+      checkpoint: false,
+    });
     setCountFeedback(null);
     setCountGuess('');
   }
 
   const isCountingMode = mode === 'table-count' || mode === 'speed-count';
+  const handCountSubmitted =
+    state.phase === 'done' && state.lastRound !== null && verifiedRound === state.lastRound;
 
   return (
     <main className="table table--trainer">
@@ -293,7 +318,7 @@ export default function TrainerView({
             className={`button ${mode === 'table-count' ? 'button--primary' : 'button--secondary'}`}
             onClick={() => setMode('table-count')}
           >
-            Hi-Lo Table Counter
+            Hi-Lo Card Counter
           </button>
           <button
             type="button"
@@ -387,10 +412,10 @@ export default function TrainerView({
                 </div>
               )}
 
-              {/* Per-Card Hi-Lo tags when in Table Count mode and either hand is over or Peek is on */}
+              {/* Per-Card Hi-Lo tags when in Table Count mode and either Peek is on or count was submitted after the hand */}
               {mode === 'table-count' &&
                 visibleCards.length > 0 &&
-                (showLiveCount || state.phase === 'done') && (
+                (showLiveCount || handCountSubmitted ? (
                   <div className="counting-breakdown">
                     <strong>Visible Cards on Felt ({formatSigned(currentHandDelta)} net):</strong>
                     <div className="counting-breakdown__tags">
@@ -408,7 +433,11 @@ export default function TrainerView({
                       })}
                     </div>
                   </div>
-                )}
+                ) : state.phase === 'done' ? (
+                  <div className="counting-breakdown">
+                    Submit your count below with <strong>Verify Count</strong> to reveal the visible cards breakdown.
+                  </div>
+                ) : null)}
 
               {/* Instant Basic Strategy Feedback */}
               {strategyFeedback && (
@@ -427,18 +456,17 @@ export default function TrainerView({
           ) : (
             /* Speed Flash Counting Drill */
             <div className="speed-drill">
-              <h2>Speed Deck Flash Drill</h2>
               <p>
                 Track the Hi-Lo running count as cards flash by. Every 10 cards, the drill pauses so you can verify your count.
               </p>
 
               <div className="speed-drill__stage">
-                {speedCard ? (
+                {speedDrill.card ? (
                   <div className="speed-drill__card-slot">
-                    <Card card={speedCard} />
+                    <Card card={speedDrill.card} />
                     {showLiveCount && (
                       <span className="speed-drill__card-tag">
-                        {formatSigned(hiLoValue(speedCard))}
+                        {formatSigned(hiLoValue(speedDrill.card))}
                       </span>
                     )}
                   </div>
@@ -463,10 +491,10 @@ export default function TrainerView({
                   <button
                     type="button"
                     className="button button--primary"
-                    disabled={speedCheckpoint}
-                    onClick={() => setSpeedRunning((r) => !r)}
+                    disabled={speedDrill.checkpoint}
+                    onClick={handleToggleSpeedDrill}
                   >
-                    {speedRunning ? 'Pause' : speedCardsSeen > 0 ? 'Resume' : 'Start Drill'}
+                    {speedDrill.running ? 'Pause' : speedDrill.cardsSeen > 0 ? 'Resume' : 'Start Drill'}
                   </button>
                   <button
                     type="button"
@@ -476,7 +504,7 @@ export default function TrainerView({
                     Reset Drill
                   </button>
                 </div>
-                <span>Cards flashed: {speedCardsSeen}</span>
+                <span>Cards flashed: {speedDrill.cardsSeen}</span>
               </div>
             </div>
           )}
@@ -484,56 +512,57 @@ export default function TrainerView({
           {/* Count Quiz Box (shown in both Table Count and Speed Count modes) */}
           {isCountingMode && (
             <form className="counting-quiz" onSubmit={handleVerifyCount}>
-              <label className="counting-quiz__label" htmlFor="trainer-count-input">
-                {speedCheckpoint
-                  ? `Checkpoint (${speedCardsSeen} cards)! Enter the Running Count to continue:`
-                  : 'Test your Running Count:'}
-              </label>
-              <div className="counting-quiz__controls">
-                <button
-                  type="button"
-                  className="button button--secondary"
-                  onClick={() =>
-                    setCountGuess((prev) => String((Number.parseInt(prev, 10) || 0) - 1))
-                  }
-                >
-                  −1
-                </button>
-                <input
-                  id="trainer-count-input"
-                  type="number"
-                  className="counting-quiz__input"
-                  placeholder="0"
-                  value={countGuess}
-                  onChange={(e) => setCountGuess(e.target.value)}
-                />
-                <button
-                  type="button"
-                  className="button button--secondary"
-                  onClick={() =>
-                    setCountGuess((prev) => String((Number.parseInt(prev, 10) || 0) + 1))
-                  }
-                >
-                  +1
-                </button>
-                <button type="submit" className="button button--primary">
-                  Verify Count
-                </button>
+              <div className="counting-quiz__main">
+                <label className="counting-quiz__label" htmlFor="trainer-count-input">
+                  {speedDrill.checkpoint
+                    ? `Checkpoint (${speedDrill.cardsSeen} cards)! Enter the Running Count to continue:`
+                    : 'Test your Running Count:'}
+                </label>
+                <div className="counting-quiz__controls">
+                  <button
+                    type="button"
+                    className="button button--secondary"
+                    onClick={() =>
+                      setCountGuess((prev) => String((Number.parseInt(prev, 10) || 0) - 1))
+                    }
+                  >
+                    −1
+                  </button>
+                  <input
+                    id="trainer-count-input"
+                    type="number"
+                    className="counting-quiz__input"
+                    placeholder="0"
+                    value={countGuess}
+                    onChange={(e) => setCountGuess(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="button button--secondary"
+                    onClick={() =>
+                      setCountGuess((prev) => String((Number.parseInt(prev, 10) || 0) + 1))
+                    }
+                  >
+                    +1
+                  </button>
+                  <button type="submit" className="button button--primary">
+                    Verify Count
+                  </button>
+                </div>
               </div>
+              {countFeedback && (
+                <div
+                  className={`trainer-feedback ${
+                    countFeedback.correct
+                      ? 'trainer-feedback--correct'
+                      : 'trainer-feedback--incorrect'
+                  }`}
+                  role="status"
+                >
+                  {countFeedback.message}
+                </div>
+              )}
             </form>
-          )}
-
-          {isCountingMode && countFeedback && (
-            <div
-              className={`trainer-feedback ${
-                countFeedback.correct
-                  ? 'trainer-feedback--correct'
-                  : 'trainer-feedback--incorrect'
-              }`}
-              role="status"
-            >
-              {countFeedback.message}
-            </div>
           )}
 
           {mode !== 'speed-count' && renderControls(wrapDispatch)}
@@ -545,6 +574,11 @@ export default function TrainerView({
 
           {!isCountingMode ? (
             <div className="trainer-guide__card">
+                <img
+                  src="/basic-strategy-chart.png"
+                  alt="Blackjack Basic Strategy Chart showing Hard Totals, Soft Totals, Pair Splitting, and Surrender rules"
+                  className="trainer-guide__chart-img"
+                />
               <h2 className="trainer-guide__heading">How Basic Strategy Works</h2>
               <p className="trainer-guide__intro">
                 Basic Strategy is the mathematically optimal way to play every hand in Blackjack based on
@@ -578,11 +612,6 @@ export default function TrainerView({
                 <span className="legend-badge legend-badge--ds">Ds = Double (or Stand)</span>
               </div>
               <div className="trainer-guide__chart-wrapper">
-                <img
-                  src="/basic-strategy-chart.png"
-                  alt="Blackjack Basic Strategy Chart showing Hard Totals, Soft Totals, Pair Splitting, and Surrender rules"
-                  className="trainer-guide__chart-img"
-                />
               </div>
             </div>
           ) : (
