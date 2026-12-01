@@ -1,11 +1,17 @@
-import './MainMenu.css';
+import "./MainMenu.css";
 
 interface MainMenuProps {
   onStartSimulation: () => void;
   onStartTrainer: () => void;
+  onShowStats?: () => void;
 }
 
-export default function MainMenu({ onStartSimulation, onStartTrainer }: MainMenuProps) {
+export default function MainMenu({
+  onStartSimulation,
+  onStartTrainer,
+  onShowStats,
+}: MainMenuProps) {
+  onShowStats;
   return (
     <section className="main-menu" aria-labelledby="main-menu-heading">
       <div className="main-menu__intro">
@@ -13,7 +19,7 @@ export default function MainMenu({ onStartSimulation, onStartTrainer }: MainMenu
           Choose your mode
         </h2>
         <p className="main-menu__subtitle">
-          Play full casino hands with animated dealing, or drill basic strategy and Hi-Lo card counting.
+          Play full casino hands with animated dealing, or practice basic strategy and Hi-Lo card counting.
         </p>
       </div>
 
