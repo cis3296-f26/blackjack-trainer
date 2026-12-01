@@ -31,6 +31,7 @@ function describeRules(rules: HouseRules) {
     decks: `${rules.numDecks} ${rules.numDecks === 1 ? 'deck' : 'decks'}`,
     dealer: rules.dealerHitsSoft17 ? 'Dealer hits soft 17' : 'Dealer stands on all 17s',
     payout: `Blackjack pays ${rules.blackjackPayout}`,
+    blackjackCheck: rules.dealerPeeks ? 'Dealer peeks for blackjack' : 'No hole card; all wagers lose to dealer blackjack',
     doubleOn,
     felt: `BLACKJACK PAYS ${rules.blackjackPayout.replace(':', ' TO ')}`,
   };
@@ -152,6 +153,7 @@ export function GameTable({ userName, onLogout }: { userName: string; onLogout: 
       <span>{ruleText.dealer}</span>
       <span>{ruleText.payout}</span>
       <span>{ruleText.doubleOn}</span>
+      <span>{ruleText.blackjackCheck}</span>
     </div>
   );
 

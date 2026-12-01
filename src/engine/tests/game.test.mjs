@@ -269,3 +269,57 @@ test('switching negative-balance mode refunds the pending bet and refills a brok
   assert.equal(gameReducer(midHand, { type: 'SET_NEGATIVE_BALANCE', enabled: true }), midHand);
   assert.equal(gameReducer(initialState, { type: 'SET_NEGATIVE_BALANCE', enabled: false }), initialState);
 });
+
+const dealENHC = (...ranks) => gameReducer(
+  gameReducer(withRules({ dealerPeeks: false }), { type: 'PLACE_BET', amount: 25 }),
+  { type: 'DEAL', deck: deck(...ranks) },
+);
+
+test('ENHC deals only an upcard and checks blackjack after player decisions', () => {
+  const playing = dealENHC('5', 'A', '6', '10', 'K');
+  assert.equal(playing.phase, 'playerTurn');
+  assert.deepEqual(playing.dealerHand.map(c => c.rank), ['A']);
+  assert.equal(canSurrender(playing), false);
+  assert.equal(gameReducer(playing, { type: 'SURRENDER' }), playing);
+  const done = gameReducer(playing, { type: 'DOUBLE' });
+  assert.equal(done.phase, 'done');
+  assert.equal(done.result, 'lose');
+  assert.equal(done.playerHand.at(-1).rank, '10');
+  assert.deepEqual(done.dealerHand.map(c => c.rank), ['A', 'K']);
+  assert.equal(done.lastRound.wager, 50);
+  assert.equal(done.lastRound.profit, -50);
+});
+
+test('ENHC dealer blackjack loses every split wager, including a split 21', () => {
+  const split = gameReducer(dealENHC('A', '10', 'A', 'K', '9', 'A'), { type: 'SPLIT' });
+  assert.equal(split.phase, 'done'); // split aces get one card and stand
+  assert.deepEqual(split.splitHands.map(hand => hand.result), ['lose', 'lose']);
+  assert.equal(split.lastRound.profit, -50);
+});
+
+test('ENHC resolves player naturals with the configured payout or a blackjack push', () => {
+  const won = dealENHC('A', '6', 'K', '10');
+  assert.equal(won.result, 'blackjack');
+  assert.equal(won.lastRound.profit, 37);
+  assert.deepEqual(won.dealerHand.map(c => c.rank), ['6', '10']);
+  const push = dealENHC('A', '10', 'K', 'A');
+  assert.equal(push.result, 'push');
+  assert.equal(push.lastRound.profit, 0);
+});
+
+test('ENHC late surrender is allowed only when the upcard excludes blackjack', () => {
+  const playing = dealENHC('10', '9', '6', '10');
+  assert.equal(canSurrender(playing), true);
+  const done = gameReducer(playing, { type: 'SURRENDER' });
+  assert.equal(done.result, 'surrender');
+  assert.equal(done.lastRound.profit, -13);
+});
+
+test('dealer soft-17 behavior agrees with the selected house rule', () => {
+  const s17 = gameReducer(deal(['10', 'A', '8', '6', '2']), { type: 'STAND' });
+  const h17 = gameReducer({ ...deal(['10', 'A', '8', '6', '2']),
+    rules: { ...initialState.rules, dealerHitsSoft17: true } }, { type: 'STAND' });
+  assert.equal(s17.result, 'win');
+  assert.equal(h17.result, 'lose');
+  assert.equal(h17.dealerHand.length, 3);
+});
