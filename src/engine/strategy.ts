@@ -1,21 +1,34 @@
-import type { Card, Rank } from './types';
-import { doubleAllowedOnTotal, type HouseRules } from './rules';
+import type { Card } from './types';
+import { blackjackProfit, DEFAULT_HOUSE_RULES, doubleAllowedOnTotal, type HouseRules } from './rules';
+import { activeBet, canDouble, canSplit, canSurrender, type GameState } from './game';
 
-const RANKS: Rank[] = ['A', '2', '3', '4', '5', '6', '7', '8', '9', '10', 'J', 'Q', 'K'];
+// Ten-value ranks are interchangeable in every supported rule.
+const RANKS = ['A', '2', '3', '4', '5', '6', '7', '8', '9', '10'];
+const rankIndex = (card: Card) => ['10', 'J', 'Q', 'K'].includes(card.rank) ? 9 : RANKS.indexOf(card.rank);
 // Index into RANKS
-const RANK_VALUE = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 10, 10, 10];
+const RANK_VALUE = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
 
-// The dealer's final result is stored as an array of 6 probabilities:
+// The dealer's final result is stored as an array of 7 probabilities:
 //   index 0..4 -> dealer finishes on 17, 18, 19, 20, 21 (so index = total - 17)
 //   index 5    -> dealer busts
-// BUST is the last slot. The dealer never finishes below 17 meaning they will keep hitting,
+//   index 6    -> dealer blackjack (ENHC only; peek has ruled it out)
+// The dealer never finishes below 17 meaning they will keep hitting,
 // so there are no slots for lower totals. (Under H17 a soft 17 keeps hitting too.)
 const BUST = 5; // dealer outcome slots: 0..4 = 17..21, 5 = bust
+const BLACKJACK = 6; // separate from an ordinary dealer 21
+const emptyDistribution = () => Array<number>(7).fill(0);
 
 export type Action = 'hit' | 'stand' | 'double' | 'split' | 'surrender';
 
 // The house rules that change the math
-export type StrategyRules = Pick<HouseRules, 'numDecks' | 'dealerHitsSoft17' | 'doubleOn'>;
+export type StrategyRules = HouseRules;
+
+export interface StrategyContext {
+    fromSplit?: boolean;
+    exposedCards?: Card[]; // other visible split hands; never the hidden hole card
+    wager?: number; // enables the same whole-chip rounding as settlement
+    doubleAfterSplit?: boolean;
+}
 
 export interface Outcome {
     ev: number; // expected profit per 1 unit bet: win = +1, lose = -1, push = 0
@@ -32,7 +45,7 @@ export interface Analysis {
     split: Outcome | null; // EV for both bets; probabilities are per split hand
     surrender: Outcome | null; // late surrender: guaranteed loss of half the bet
     recommended: Action;
-    dealerOutcomes: number[]; // P(dealer ends on 17,18,19,20,21,bust)
+    dealerOutcomes: number[]; // P(17,18,19,20,ordinary 21,bust,blackjack)
 }
 
 // Math portion
@@ -43,7 +56,7 @@ interface Total {
 }
 
 const fromCards = (cards: Card[]): Total => ({
-    hard: cards.reduce((sum, c) => sum + RANK_VALUE[RANKS.indexOf(c.rank)], 0),
+    hard: cards.reduce((sum, c) => sum + RANK_VALUE[rankIndex(c)], 0),
     hasAce: cards.some((c) => c.rank === 'A'),
 });
 
@@ -60,6 +73,7 @@ const bestTotal = (t: Total): number => (isSoft(t) ? t.hard + 10 : t.hard);
 interface Ctx {
     upcard: number; // rank index
     dealerHitsSoft17: boolean;
+    dealerPeeks: boolean;
     dealerMemo: Map<string, number[]>;
     playerMemo: Map<string, Step>;
 }
@@ -72,7 +86,7 @@ const key = (t: Total, counts: number[]) => `${t.hard}|${t.hasAce}|${counts.join
 // Distribution of the dealer's final result, starting from `hand` and drawing from `counts`
 function dealerFrom(hand: Total, counts: number[], ctx: Ctx): number[] {
     const total = bestTotal(hand);
-    const dist = [0, 0, 0, 0, 0, 0];
+    const dist = emptyDistribution();
     if (total > 21) {
         dist[BUST] = 1;
         return dist;
@@ -88,37 +102,55 @@ function dealerFrom(hand: Total, counts: number[], ctx: Ctx): number[] {
     if (cached) return cached;
 
     const n = sum(counts);
-    for (let r = 0; r < 13; r++) {
+    for (let r = 0; r < RANKS.length; r++) {
         if (counts[r] === 0) continue;
         const p = counts[r] / n;
         counts[r]--;
         const sub = dealerFrom(addRank(hand, r), counts, ctx);
         counts[r]++;
-        for (let i = 0; i < 6; i++) dist[i] += p * sub[i];
+        for (let i = 0; i < dist.length; i++) dist[i] += p * sub[i];
     }
     ctx.dealerMemo.set(k, dist);
     return dist;
 }
 
-// Same, but the hole card is drawn first with the "no dealer blackjack" restriction
+// Draw the dealer's second card, conditioning on no blackjack only after a peek.
 function dealerDistribution(counts: number[], ctx: Ctx): number[] {
     const start = addRank({ hard: 0, hasAce: false }, ctx.upcard);
-    const blocked =
-        ctx.upcard === 0 ? [9, 10, 11, 12] : RANK_VALUE[ctx.upcard] === 10 ? [0] : [];
+    const blocked = blockedHoleRanks(ctx);
 
     let n = 0;
-    for (let r = 0; r < 13; r++) if (!blocked.includes(r)) n += counts[r];
+    for (let r = 0; r < RANKS.length; r++) if (!blocked.includes(r)) n += counts[r];
 
-    const dist = [0, 0, 0, 0, 0, 0];
-    for (let r = 0; r < 13; r++) {
+    const dist = emptyDistribution();
+    for (let r = 0; r < RANKS.length; r++) {
         if (blocked.includes(r) || counts[r] === 0) continue;
         const p = counts[r] / n;
+        if ((ctx.upcard === 0 && r === 9) || (ctx.upcard === 9 && r === 0)) {
+            dist[BLACKJACK] += p;
+            continue;
+        }
         counts[r]--;
         const sub = dealerFrom(addRank(start, r), counts, ctx);
         counts[r]++;
-        for (let i = 0; i < 6; i++) dist[i] += p * sub[i];
+        for (let i = 0; i < dist.length; i++) dist[i] += p * sub[i];
     }
     return dist;
+}
+
+function blockedHoleRanks(ctx: Ctx): number[] {
+    if (!ctx.dealerPeeks) return [];
+    return ctx.upcard === 0 ? [9] : ctx.upcard === 9 ? [0] : [];
+}
+
+// A peek tells us something about the reserved hole card. Marginalize over
+// that unknown card instead of drawing as if every unseen card were available.
+function drawProbability(rank: number, counts: number[], ctx: Ctx): number {
+    const n = sum(counts);
+    const blocked = blockedHoleRanks(ctx);
+    if (blocked.length === 0) return counts[rank] / n;
+    const eligible = n - blocked.reduce((total, r) => total + counts[r], 0);
+    return counts[rank] * (eligible - (blocked.includes(rank) ? 0 : 1)) / (eligible * (n - 1));
 }
 
 // player 
@@ -128,7 +160,7 @@ const LOSS: Outcome = { ev: -1, win: 0, push: 0, lose: 1 };
 function standOutcome(player: number, dealer: number[]): Outcome {
     let win = dealer[BUST];
     let push = 0;
-    let lose = 0;
+    let lose = dealer[BLACKJACK];
     for (let i = 0; i < BUST; i++) {
         const dealerTotal = 17 + i;
         if (player > dealerTotal) win += dealer[i];
@@ -152,10 +184,9 @@ function playerStep(hand: Total, counts: number[], ctx: Ctx): Step {
     const stand = standOutcome(bestTotal(hand), dealerDistribution(counts, ctx));
 
     const hit: Outcome = { ev: 0, win: 0, push: 0, lose: 0 };
-    const n = sum(counts);
-    for (let r = 0; r < 13; r++) {
+    for (let r = 0; r < RANKS.length; r++) {
         if (counts[r] === 0) continue;
-        const p = counts[r] / n;
+        const p = drawProbability(r, counts, ctx);
         const next = addRank(hand, r);
         counts[r]--;
         const o = bestTotal(next) > 21 ? LOSS : playerStep(next, counts, ctx).best;
@@ -173,6 +204,24 @@ function playerStep(hand: Total, counts: number[], ctx: Ctx): Step {
 
 // public API
 
+function doubleOutcome(hand: Total, counts: number[], ctx: Ctx): Outcome {
+    const outcome: Outcome = { ev: 0, win: 0, push: 0, lose: 0 };
+    for (let r = 0; r < RANKS.length; r++) {
+        if (counts[r] === 0) continue;
+        const p = drawProbability(r, counts, ctx);
+        const next = addRank(hand, r);
+        counts[r]--;
+        const result = bestTotal(next) > 21 ? LOSS
+            : standOutcome(bestTotal(next), dealerDistribution(counts, ctx));
+        counts[r]++;
+        outcome.win += p * result.win;
+        outcome.push += p * result.push;
+        outcome.lose += p * result.lose;
+    }
+    outcome.ev = 2 * (outcome.win - outcome.lose);
+    return outcome;
+}
+
 // `canDouble` is for limits outside the rules (e.g. the bankroll can't cover the extra bet);
 // the first-two-cards and doubleOn restrictions are checked here either way
 // Split and surrender are opt-in so existing callers keep their current hints.
@@ -183,18 +232,33 @@ export function analyzeHand(
     canDouble = true,
     canSplit = false,
     canSurrender = false,
+    context: StrategyContext = {},
 ): Analysis {
-    const counts = Array<number>(13).fill(4 * rules.numDecks);
-    for (const c of [...playerHand, dealerUpcard]) counts[RANKS.indexOf(c.rank)]--;
+    // Defaults also keep older saved/calling rule objects compatible.
+    rules = { ...DEFAULT_HOUSE_RULES, ...rules };
+    const counts = Array<number>(RANKS.length).fill(4 * rules.numDecks);
+    counts[9] *= 4;
+    for (const c of [...playerHand, dealerUpcard, ...(context.exposedCards ?? [])]) counts[rankIndex(c)]--;
 
     const ctx: Ctx = {
-        upcard: RANKS.indexOf(dealerUpcard.rank),
+        upcard: rankIndex(dealerUpcard),
         dealerHitsSoft17: rules.dealerHitsSoft17,
+        dealerPeeks: rules.dealerPeeks,
         dealerMemo: new Map(),
         playerMemo: new Map(),
     };
 
     const hand = fromCards(playerHand);
+    const dealerOutcomes = dealerDistribution(counts, ctx);
+    if (!context.fromSplit && playerHand.length === 2 && bestTotal(hand) === 21) {
+        const push = dealerOutcomes[BLACKJACK];
+        const payout = context.wager && context.wager > 0
+            ? blackjackProfit(context.wager, rules.blackjackPayout) / context.wager
+            : { '3:2': 1.5, '6:5': 1.2, '1:1': 1 }[rules.blackjackPayout];
+        const natural = { ev: (1 - push) * payout, win: 1 - push, push, lose: 0 };
+        return { stand: natural, hit: natural, double: null, split: null, surrender: null,
+            recommended: 'stand', dealerOutcomes };
+    }
     const step = playerStep(hand, counts, ctx);
     let double: Outcome | null = null;
     if (
@@ -202,63 +266,54 @@ export function analyzeHand(
         playerHand.length === 2 &&
         doubleAllowedOnTotal(bestTotal(hand), rules.doubleOn)
     ) {
-        double = { ev: 0, win: 0, push: 0, lose: 0 };
-        const n = sum(counts);
-        for (let r = 0; r < RANKS.length; r++) {
-            if (counts[r] === 0) continue;
-            const p = counts[r] / n;
-            const next = addRank(hand, r);
-            counts[r]--;
-            const outcome = bestTotal(next) > 21
-                ? LOSS
-                : standOutcome(bestTotal(next), dealerDistribution(counts, ctx));
-            counts[r]++;
-            double.win += p * outcome.win;
-            double.push += p * outcome.push;
-            double.lose += p * outcome.lose;
-        }
-        double.ev = 2 * (double.win - double.lose);
+        double = doubleOutcome(hand, counts, ctx);
     }
     let recommended: Action = step.hit.ev > step.stand.ev ? 'hit' : 'stand';
     if (double && double.ev > step.best.ev) recommended = 'double';
     let bestEv = double && recommended === 'double' ? double.ev : step.best.ev;
 
-    // One split into two hands, no resplitting or doubling after a split.
+    // One split into two hands, no resplitting. Doubling follows the table rule.
     // Ten-valued cards can be split even if their printed ranks differ.
     // Evaluate each hand against the visible cards independently. This estimates
     // split EV without modeling cards consumed while playing the other hand.
     let split: Outcome | null = null;
-    if (canSplit && playerHand.length === 2 &&
-        RANK_VALUE[RANKS.indexOf(playerHand[0].rank)] === RANK_VALUE[RANKS.indexOf(playerHand[1].rank)]) {
+    if (canSplit && !context.fromSplit && playerHand.length === 2 &&
+        rankIndex(playerHand[0]) === rankIndex(playerHand[1])) {
         split = { ev: 0, win: 0, push: 0, lose: 0 };
         const start = fromCards([playerHand[0]]);
         const splitAces = playerHand[0].rank === 'A';
-        const n = sum(counts);
         for (let r = 0; r < RANKS.length; r++) {
             if (counts[r] === 0) continue;
-            const p = counts[r] / n;
+            const p = drawProbability(r, counts, ctx);
             counts[r]--;
             const next = addRank(start, r);
             // Split aces receive exactly one card. A split 21 pays 1:1.
-            const outcome = splitAces
+            let outcome = splitAces
                 ? standOutcome(bestTotal(next), dealerDistribution(counts, ctx))
                 : playerStep(next, counts, ctx).best;
+            if (!splitAces && (context.doubleAfterSplit ?? canDouble) &&
+                doubleAllowedOnTotal(bestTotal(next), rules.doubleOn)) {
+                const doubled = doubleOutcome(next, counts, ctx);
+                if (doubled.ev > outcome.ev) outcome = doubled;
+            }
             counts[r]++;
             split.win += p * outcome.win;
             split.push += p * outcome.push;
             split.lose += p * outcome.lose;
+            split.ev += 2 * p * outcome.ev;
         }
-        split.ev = 2 * (split.win - split.lose);
         if (split.ev > bestEv) {
             recommended = 'split';
             bestEv = split.ev;
         }
     }
 
-    // The dealer has already checked for blackjack. Surrender is only offered
-    // before the first hit, and its half-bet loss must be compared using EV.
-    const surrender: Outcome | null = canSurrender && playerHand.length === 2
-        ? { ev: -0.5, win: 0, push: 0, lose: 1 }
+    // Late surrender requires dealer blackjack to be excluded by peek or upcard.
+    const surrender: Outcome | null = canSurrender && !context.fromSplit && playerHand.length === 2 &&
+        (rules.dealerPeeks || (ctx.upcard !== 0 && ctx.upcard !== 9))
+        ? { ev: context.wager && context.wager > 0
+            ? (Math.floor(context.wager / 2) - context.wager) / context.wager : -0.5,
+            win: 0, push: 0, lose: 1 }
         : null;
     if (surrender && surrender.ev > bestEv) recommended = 'surrender';
     return {
@@ -268,6 +323,20 @@ export function analyzeHand(
         split,
         surrender,
         recommended,
-        dealerOutcomes: dealerDistribution(counts, ctx),
+        dealerOutcomes,
     };
+}
+
+// Both hints and move grading use the same legal actions, bankroll and rounding.
+// This is basic strategy: only currently exposed cards are removed from a fresh
+// shoe. Penetration changes when the game shuffles, not these hand probabilities.
+export function analyzeGameState(state: GameState): Analysis {
+    return analyzeHand(state.playerHand, state.dealerHand[0], state.rules,
+        canDouble(state), canSplit(state), canSurrender(state), {
+            fromSplit: state.splitHands.length > 0,
+            exposedCards: state.splitHands.flatMap((hand, index) =>
+                index === state.activeHandIndex ? [] : hand.cards),
+            wager: state.freePlay ? undefined : activeBet(state),
+            doubleAfterSplit: state.freePlay || state.allowNegativeBalance || state.balance >= 2 * activeBet(state),
+        });
 }
