@@ -121,3 +121,38 @@ export function normalizeAccountStats(raw: unknown): AccountStats {
   const source = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
   return { betting: normalizeStats(source.betting), freePlay: normalizeStats(source.freePlay) };
 }
+
+// Keeping the account's stats in step with the saved copy. Rounds can finish before the saved
+// stats have loaded; they wait in `queued` and are added on top of the saved stats once those
+// arrive, so a round played while loading is neither lost nor allowed to overwrite saved data.
+export interface StatsSync {
+  stats: AccountStats | null; // null until the saved stats have loaded
+  queued: RoundRecord[];      // rounds finished before loading completed
+}
+
+export type StatsSyncEvent =
+  | { type: "loaded"; saved: AccountStats }
+  | { type: "record"; round: RoundRecord }
+  | { type: "reset" };
+
+export const initialStatsSync: StatsSync = { stats: null, queued: [] };
+
+// Returns the next state, plus the stats to write if this event changed the saved data
+export function syncStats(sync: StatsSync, event: StatsSyncEvent): { sync: StatsSync; save: AccountStats | null } {
+  switch (event.type) {
+    case "loaded": {
+      const stats = sync.queued.reduce(recordRound, event.saved);
+      return { sync: { stats, queued: [] }, save: sync.queued.length > 0 ? stats : null };
+    }
+    case "record": {
+      if (!sync.stats) return { sync: { ...sync, queued: [...sync.queued, event.round] }, save: null };
+      const stats = recordRound(sync.stats, event.round);
+      return { sync: { ...sync, stats }, save: stats };
+    }
+    case "reset": {
+      // Nothing to reset until the saved stats are known
+      if (!sync.stats) return { sync, save: null };
+      return { sync: { ...sync, stats: emptyAccountStats }, save: emptyAccountStats };
+    }
+  }
+}
