@@ -4,6 +4,10 @@
 
 Blackjack Trainer is a web app for learning to play blackjack. You play hands against a computer dealer in your browser. Over the semester it will also teach basic strategy and card counting.
 
+## Play here
+
+Play it in your browser, no install needed: https://relaxed-smakager-47ce0e.netlify.app/
+
 ## Installation Instructions
 
 1. Install [Node.js](https://nodejs.org/) version 20.19 or newer. npm comes with it.
