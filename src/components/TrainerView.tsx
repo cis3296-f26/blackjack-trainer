@@ -2,7 +2,8 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { shoeStatus } from '../engine/presentation';
 import type { GameAction, GameState } from '../engine/game';
 import type { Card as CardType } from '../engine/types';
-import { analyzeHand } from '../engine/strategy';
+import { analyzeGameState } from '../engine/strategy';
+import { recommendedBetUnits } from '../engine/counting';
 import Card from './Card';
 import Hand from './Hand';
 import Hint from './Hint';
@@ -23,28 +24,6 @@ interface TrainerFeedback {
 }
 
 type TrainerMode = 'strategy' | 'table-count' | 'speed-count';
-
-// --- BASIC STRATEGY HELPERS ---
-function extractRecommendation(analysis: any): { move: string | null; reason: string } {
-  if (!analysis) return { move: null, reason: '' };
-  if (typeof analysis === 'string') return { move: analysis, reason: '' };
-
-  const move =
-    analysis.action ??
-    analysis.move ??
-    analysis.recommendedAction ??
-    analysis.recommendation ??
-    null;
-
-  const reason =
-    analysis.reason ??
-    analysis.explanation ??
-    analysis.advice ??
-    analysis.summary ??
-    '';
-
-  return { move: move ? String(move) : null, reason: String(reason) };
-}
 
 function isMoveMatch(chosenType: string, recommendedMove: string): boolean {
   const chosen = chosenType.toUpperCase();
@@ -87,15 +66,6 @@ function getVisibleCards(state: GameState, holeDown: boolean): CardType[] {
 function calculateTrueCount(runningCount: number, remainingCards: number): number {
   const decksRemaining = Math.max(0.5, remainingCards / 52);
   return Math.round((runningCount / decksRemaining) * 10) / 10;
-}
-
-function recommendedBetUnits(trueCount: number): { units: number; advice: string } {
-  const tc = Math.floor(trueCount);
-  if (tc <= 1) return { units: 1, advice: 'House edge — bet table minimum (1 unit).' };
-  if (tc === 2) return { units: 2, advice: 'Slight player edge (+0.5%) — bet 2 units.' };
-  if (tc === 3) return { units: 4, advice: 'Solid player edge (+1.0%) — bet 4 units.' };
-  if (tc === 4) return { units: 6, advice: 'Strong player edge (+1.5%) — bet 6 units.' };
-  return { units: 8, advice: 'Max player advantage (+2.0%+) — bet 8+ units.' };
 }
 
 const SUITS: CardType['suit'][] = ['♠', '♥', '♦', '♣'];
@@ -201,10 +171,6 @@ export default function TrainerView({
   const trueCount = calculateTrueCount(activeRunningCount, shoe.remaining);
   const betAdvice = recommendedBetUnits(trueCount);
 
-  const activeCards =
-    state.splitHands.length > 0
-      ? state.splitHands[state.activeHandIndex]?.cards ?? state.playerHand
-      : state.playerHand;
   const dealerUpcard = state.dealerHand[0];
 
   function wrapDispatch(baseDispatch: (action: GameAction) => void) {
@@ -222,20 +188,15 @@ export default function TrainerView({
         dealerUpcard &&
         PLAYER_MOVE_ACTIONS.has(action.type)
       ) {
-        const rawAnalysis =
-          analyzeHand.length <= 1
-            ? (analyzeHand as any)(state)
-            : (analyzeHand as any)(activeCards, dealerUpcard, state.rules);
-
-        const { move, reason } = extractRecommendation(rawAnalysis);
+        const { recommended: move } = analyzeGameState(state);
 
         if (move) {
           const correct = isMoveMatch(action.type, move);
           setStrategyFeedback({
             correct,
             message: correct
-              ? `Correct! ${action.type} is the optimal Basic Strategy move.${reason ? ` (${reason})` : ''}`
-              : `Not quite — Basic Strategy recommends ${move.toUpperCase()} instead of ${action.type}.${reason ? ` ${reason}` : ''}`,
+              ? `Correct! ${action.type} has the highest estimated return under these table rules.`
+              : `Basic Strategy recommends ${move.toUpperCase()} instead of ${action.type} under these table rules.`,
           });
         }
       }
@@ -379,7 +340,7 @@ export default function TrainerView({
                 <strong className="counting-hud__value">{formatSigned(currentHandDelta)}</strong>
               </div>
               <div className="counting-hud__item">
-                <span className="counting-hud__label">Optimal Bet Spread</span>
+                <span className="counting-hud__label">Practice Bet Spread</span>
                 <strong className="counting-hud__value">{betAdvice.units}x Unit</strong>
               </div>
             </div>

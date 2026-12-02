@@ -2,14 +2,15 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { loadEngine } from './loadEngine.mjs';
 
-const { analyzeHand } = await loadEngine('strategy');
+const { analyzeHand, analyzeGameState } = await loadEngine('strategy');
+const { DEFAULT_HOUSE_RULES } = await loadEngine('rules');
 const { initialState, canDouble, canSplit, canSurrender } = await loadEngine('game');
 const card = (rank) => ({ rank, suit: '♠' });
 const near = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-10);
 const sumTo1 = (probs) => near(probs.reduce((a, b) => a + b, 0), 1);
 
 // Single deck S17, double on anything: small enough to keep the exact math fast
-const S17 = { numDecks: 1, dealerHitsSoft17: false, doubleOn: 'any' };
+const S17 = { ...DEFAULT_HOUSE_RULES, numDecks: 1 };
 const H17 = { ...S17, dealerHitsSoft17: true };
 
 test('double on 11 against 6 has twice the one-card profit and wins the recommendation', () => {
@@ -138,4 +139,153 @@ test('game availability enables hint data independently of double restrictions a
     ] });
     assert.equal(afterSplit.split, null);
     assert.equal(afterSplit.surrender, null);
+});
+
+test('ENHC separates dealer blackjack from 21 and loses even with player 21', () => {
+    const rules = { ...S17, dealerPeeks: false };
+    const hand = [card('7'), card('7'), card('7')];
+    const analysis = analyzeHand(hand, card('A'), rules);
+    near(analysis.dealerOutcomes[6], 16 / 48);
+    near(analysis.stand.lose, 16 / 48);
+    near(analysis.stand.push, analysis.dealerOutcomes[4]);
+    sumTo1(analysis.dealerOutcomes);
+    const peek = analyzeHand(hand, card('A'), S17);
+    near(peek.dealerOutcomes[6], 0);
+    near(peek.stand.lose, 0);
+});
+
+// Independent hole-card-first enumeration: remove the actual hole card before
+// the player's double draw. This checks the engine's marginalized peek math.
+function referenceDouble(upcard, peeks) {
+    const counts = Array(10).fill(4);
+    counts[9] = 16 - 2; // player has two tens
+    counts[upcard - 1]--;
+    const eligible = counts.reduce((n, count, r) => n +
+        (peeks && (upcard === 1 ? r === 9 : r === 0) ? 0 : count), 0);
+    function dealer(hard, ace, remaining) {
+        const total = ace && hard + 10 <= 21 ? hard + 10 : hard;
+        if (total > 21 || total >= 17) {
+            return total === 21 ? 0 : 1; // player 21 beats every other result
+        }
+        const n = remaining.reduce((a, b) => a + b, 0);
+        let win = 0;
+        for (let r = 0; r < 10; r++) {
+            if (!remaining[r]) continue;
+            const next = [...remaining];
+            next[r]--;
+            win += remaining[r] / n * dealer(hard + r + 1, ace || r === 0, next);
+        }
+        return win;
+    }
+    let ev = 0;
+    for (let hole = 0; hole < 10; hole++) {
+        const natural = upcard + hole + 1 === 11 && (upcard === 1 || hole === 0);
+        if (peeks && natural) continue;
+        const afterHole = [...counts];
+        afterHole[hole]--;
+        const pHole = counts[hole] / eligible;
+        const n = afterHole.reduce((a, b) => a + b, 0);
+        for (let draw = 0; draw < 10; draw++) {
+            if (!afterHole[draw]) continue;
+            const remaining = [...afterHole];
+            remaining[draw]--;
+            const profit = draw !== 0 || natural ? -2
+                : 2 * dealer(upcard + hole + 1, upcard === 1 || hole === 0, remaining);
+            ev += pHole * afterHole[draw] / n * profit;
+        }
+    }
+    return ev;
+}
+
+test('double probabilities match explicit hidden-hole enumeration with and without peeking', () => {
+    for (const dealerPeeks of [true, false]) {
+        for (const upcard of [1, 10]) {
+            const analysis = analyzeHand([card('10'), card('K')], card(upcard === 1 ? 'A' : '10'),
+                { ...S17, dealerPeeks });
+            near(analysis.double.ev, referenceDouble(upcard, dealerPeeks));
+            sumTo1([analysis.double.win, analysis.double.push, analysis.double.lose]);
+        }
+    }
+});
+
+test('blackjack payouts and chip rounding affect natural EV, never ordinary 21', () => {
+    for (const [blackjackPayout, payout, rounded] of [['3:2', 1.5, 1.48], ['6:5', 1.2, 1.2], ['1:1', 1, 1]]) {
+        const rules = { ...S17, blackjackPayout };
+        near(analyzeHand([card('A'), card('K')], card('6'), rules).stand.ev, payout);
+        near(analyzeHand([card('A'), card('K')], card('6'), rules, true, true, true, { wager: 25 }).stand.ev, rounded);
+        const split21 = analyzeHand([card('A'), card('K')], card('6'), rules, false, true, true, { fromSplit: true });
+        near(split21.stand.ev, split21.stand.win - split21.stand.lose);
+        assert.equal(split21.split, null);
+        assert.equal(split21.surrender, null);
+    }
+    const natural = analyzeHand([card('A'), card('K')], card('A'), { ...S17, dealerPeeks: false });
+    near(natural.stand.push, 15 / 49);
+    near(natural.stand.ev, 1.5 * (1 - 15 / 49));
+});
+
+test('late surrender requires blackjack ruled out and uses actual chip rounding', () => {
+    const rules = { ...S17, dealerPeeks: false };
+    for (const upcard of ['A', '10', 'J', 'Q', 'K']) {
+        assert.equal(analyzeHand([card('10'), card('6')], card(upcard), rules, true, false, true).surrender, null);
+    }
+    const allowed = analyzeHand([card('10'), card('6')], card('9'), rules, true, false, true, { wager: 25 });
+    near(allowed.surrender.ev, -13 / 25);
+});
+
+test('split estimates include legal doubles and preserve per-hand probabilities', () => {
+    const hand = [card('8'), card('8')];
+    const without = analyzeHand(hand, card('6'), S17, true, true, false, { doubleAfterSplit: false });
+    const withDoubles = analyzeHand(hand, card('6'), S17, true, true, false, { doubleAfterSplit: true });
+    assert.ok(withDoubles.split.ev > without.split.ev);
+    sumTo1([withDoubles.split.win, withDoubles.split.push, withDoubles.split.lose]);
+    const aces = [card('A'), card('A')];
+    const aceOne = analyzeHand(aces, card('6'), S17, true, true, false, { doubleAfterSplit: true });
+    const aceTwo = analyzeHand(aces, card('6'), S17, true, true, false, { doubleAfterSplit: false });
+    near(aceOne.split.ev, aceTwo.split.ev);
+});
+
+test('state analysis honors bankroll, split visibility, free play and credit', () => {
+    const state = { ...initialState, rules: S17, phase: 'playerTurn', playerHand: [card('8'), card('8')],
+        dealerHand: [card('6'), card('10')], currentBet: 25, balance: 0 };
+    assert.equal(analyzeGameState(state).split, null);
+    assert.equal(analyzeGameState(state).double, null);
+    near(analyzeGameState(state).surrender.ev, -13 / 25);
+    for (const mode of [{ freePlay: true }, { allowNegativeBalance: true }]) {
+        const analysis = analyzeGameState({ ...state, ...mode });
+        assert.ok(analysis.double);
+        assert.ok(analysis.split);
+    }
+    const split = { ...state, playerHand: [card('A'), card('K')], splitHands: [
+        { cards: [card('A'), card('K')] }, { cards: [card('2'), card('3')] },
+    ] };
+    const analysis = analyzeGameState(split);
+    const reference = analyzeHand(split.playerHand, card('6'), S17, false, false, false,
+        { fromSplit: true, exposedCards: [card('2'), card('3')] });
+    near(analysis.stand.ev, reference.stand.ev);
+    // Hidden hole-card changes must never leak into hints.
+    near(analyzeGameState({ ...state, dealerHand: [card('6'), card('A')] }).stand.ev,
+        analyzeGameState(state).stand.ev);
+});
+
+test('every house-rule combination produces normalized legal outcomes', () => {
+    for (const numDecks of [1, 2, 4, 6, 8]) for (const dealerHitsSoft17 of [false, true])
+    for (const dealerPeeks of [false, true]) for (const doubleOn of ['any', '9-11', '10-11'])
+    for (const blackjackPayout of ['3:2', '6:5', '1:1']) {
+        const rules = { ...S17, numDecks, dealerHitsSoft17, dealerPeeks, doubleOn, blackjackPayout };
+        const analysis = analyzeHand([card('5'), card('4')], card('A'), rules, true, false, true);
+        sumTo1(analysis.dealerOutcomes);
+        for (const outcome of [analysis.hit, analysis.stand, analysis.double, analysis.surrender].filter(Boolean)) {
+            sumTo1([outcome.win, outcome.push, outcome.lose]);
+            assert.ok(Number.isFinite(outcome.ev));
+        }
+        assert.equal(analysis.double === null, doubleOn === '10-11');
+        assert.equal(analysis.surrender === null, !dealerPeeks);
+    }
+});
+
+test('penetration affects shuffle timing rather than fresh-shoe hand probabilities', () => {
+    const hand = [card('10'), card('6')];
+    const shallow = analyzeHand(hand, card('10'), { ...S17, penetration: 0.5 });
+    const deep = analyzeHand(hand, card('10'), { ...S17, penetration: 0.8 });
+    assert.deepEqual(shallow, deep);
 });

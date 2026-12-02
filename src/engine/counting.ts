@@ -39,20 +39,21 @@ export function calculateTrueCount(runningCount: number, remainingCards: number)
   return Math.round((runningCount / decksRemaining) * 10) / 10;
 }
 
-// Recommended bet sizing in units based on the True Count (1 unit when TC <= +1, ramps up as TC rises)
+// A practice spread, not a house-edge model. True count alone cannot establish
+// a player advantage across the configurable payouts and house rules.
 export function recommendedBetUnits(trueCount: number): { units: number; advice: string } {
   const flooredTC = Math.floor(trueCount);
   if (flooredTC <= 1) {
-    return { units: 1, advice: 'House has the edge — bet the table minimum (1 unit).' };
+    return { units: 1, advice: 'Practice spread: 1 unit. This is not a table-specific advantage estimate.' };
   }
   if (flooredTC === 2) {
-    return { units: 2, advice: 'Slight player edge (+0.5%) — raise bet to 2 units.' };
+    return { units: 2, advice: 'Practice spread: 2 units. This is not a table-specific advantage estimate.' };
   }
   if (flooredTC === 3) {
-    return { units: 4, advice: 'Solid player edge (+1.0%) — raise bet to 4 units.' };
+    return { units: 4, advice: 'Practice spread: 4 units. This is not a table-specific advantage estimate.' };
   }
   if (flooredTC === 4) {
-    return { units: 6, advice: 'Strong player edge (+1.5%) — raise bet to 6 units.' };
+    return { units: 6, advice: 'Practice spread: 6 units. This is not a table-specific advantage estimate.' };
   }
-  return { units: 8, advice: 'Maximum advantage (+2.0%+) — bet your top spread (8+ units).' };
+  return { units: 8, advice: 'Practice spread: 8 units. This is not a table-specific advantage estimate.' };
 }

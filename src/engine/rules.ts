@@ -66,7 +66,8 @@ export function doubleAllowedOnTotal(total: number, doubleOn: DoubleOn): boolean
 // Rules the engine can't vary yet
 export const FIXED_TABLE_RULES: string[] = [
   'Split once per hand; split aces get one card each',
-  'Late surrender on your first two cards returns half your bet',
+  'Double after splitting is allowed on eligible totals',
+  'Late surrender on your first two cards once dealer blackjack is ruled out',
   'Insurance is not offered',
 ];
 
