@@ -6,6 +6,7 @@ import { deck, deal, frozen, withRules } from './helpers.mjs';
 const { gameReducer, initialState } = await loadEngine('game');
 const {
   stats_initalizer, emptyAccountStats, profit_hand, hand_record, roundRecord, recordRound, normalizeAccountStats,
+  initialStatsSync, syncStats,
 } = await loadEngine('stat');
 
 const hand = (result, bet = 25, doubled = false, blackjackPayout = '3:2') => ({ result, bet, doubled, blackjackPayout });
@@ -256,4 +257,81 @@ test('recorded stats survive a save and load unchanged', () => {
   const won = gameReducer(deal(['10', '10', '10', '8']), { type: 'STAND' });
   const stats = recordRound(emptyAccountStats, roundRecord(won));
   assert.deepEqual(normalizeAccountStats(JSON.parse(JSON.stringify(stats))), stats);
+});
+
+// ---- Keeping stats in step with the saved copy ----
+
+const win = { mode: 'betting', split: false, hands: [hand('win')] };
+const loss = { mode: 'betting', split: false, hands: [hand('lose')] };
+const freeWin = { mode: 'freePlay', split: false, hands: [hand('win', 0)] };
+// Stats already saved for this account from earlier sessions
+const savedStats = recordRound(recordRound(emptyAccountStats, win), win);
+
+test('rounds finished before loading wait and nothing is saved', () => {
+  const { sync, save } = syncStats(initialStatsSync, { type: 'record', round: win });
+  assert.equal(save, null);
+  assert.equal(sync.stats, null);
+  assert.deepEqual(sync.queued, [win]);
+  const second = syncStats(sync, { type: 'record', round: loss });
+  assert.equal(second.save, null);
+  assert.deepEqual(second.sync.queued, [win, loss]);
+});
+
+test('loading with nothing waiting shows the saved stats without saving', () => {
+  const { sync, save } = syncStats(initialStatsSync, { type: 'loaded', saved: savedStats });
+  assert.equal(save, null);
+  assert.equal(sync.stats, savedStats);
+  assert.deepEqual(sync.queued, []);
+});
+
+test('waiting rounds are added on top of the saved stats, in order, and saved', () => {
+  let sync = initialStatsSync;
+  for (const round of [win, loss, freeWin]) sync = syncStats(sync, { type: 'record', round }).sync;
+  const loaded = syncStats(sync, { type: 'loaded', saved: savedStats });
+  const expected = [win, loss, freeWin].reduce(recordRound, savedStats);
+  assert.deepEqual(loaded.sync.stats, expected);
+  assert.equal(loaded.save, loaded.sync.stats);
+  assert.deepEqual(loaded.sync.queued, []);
+  // The saved history is kept, not replaced by the rounds played while loading
+  assert.equal(loaded.sync.stats.betting.handsPlayed, 4);
+  assert.equal(loaded.sync.stats.betting.currentStreak, -1);
+  assert.equal(loaded.sync.stats.freePlay.handsPlayed, 1);
+});
+
+test('after loading, every round is recorded and saved right away', () => {
+  let { sync } = syncStats(initialStatsSync, { type: 'loaded', saved: savedStats });
+  const first = syncStats(sync, { type: 'record', round: loss });
+  assert.deepEqual(first.sync.stats, recordRound(savedStats, loss));
+  assert.equal(first.save, first.sync.stats);
+  sync = first.sync;
+  const second = syncStats(sync, { type: 'record', round: win });
+  assert.deepEqual(second.save, recordRound(recordRound(savedStats, loss), win));
+  assert.deepEqual(second.sync.queued, []);
+});
+
+test('reset clears and saves loaded stats, but does nothing before they load', () => {
+  const waiting = syncStats(initialStatsSync, { type: 'record', round: win }).sync;
+  const early = syncStats(waiting, { type: 'reset' });
+  assert.equal(early.save, null);
+  assert.equal(early.sync, waiting);
+
+  const loaded = syncStats(initialStatsSync, { type: 'loaded', saved: savedStats }).sync;
+  const cleared = syncStats(loaded, { type: 'reset' });
+  assert.deepEqual(cleared.sync.stats, emptyAccountStats);
+  assert.deepEqual(cleared.save, emptyAccountStats);
+  // Rounds after a reset start from zero
+  assert.equal(syncStats(cleared.sync, { type: 'record', round: win }).save.betting.handsPlayed, 1);
+});
+
+test('syncStats never modifies the state or stats it is given', () => {
+  const waiting = frozen(syncStats(initialStatsSync, { type: 'record', round: win }).sync);
+  const loadedFrozen = frozen(syncStats(initialStatsSync, { type: 'loaded', saved: savedStats }).sync);
+  const saved = frozen(savedStats);
+  for (const sync of [frozen(initialStatsSync), waiting, loadedFrozen]) {
+    for (const event of [{ type: 'record', round: frozen(loss) }, { type: 'reset' }, { type: 'loaded', saved }]) {
+      syncStats(sync, event);
+    }
+  }
+  assert.deepEqual(initialStatsSync, { stats: null, queued: [] });
+  assert.deepEqual(emptyAccountStats.betting, stats_initalizer);
 });

@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   emptyAccountStats,
-  recordRound,
+  initialStatsSync,
+  syncStats,
   type AccountStats,
   type RoundRecord,
+  type StatsSync,
+  type StatsSyncEvent,
 } from "./engine/stat";
 import { loadStats, saveStats } from "./statsStorage";
 
@@ -12,36 +15,34 @@ export type StatsStatus = "loading" | "ready" | "loadError" | "saveError";
 export function useAccountStats(uid: string) {
   const [stats, setStats] = useState<AccountStats>(emptyAccountStats);
   const [status, setStatus] = useState<StatsStatus>("loading");
-  const current = useRef<AccountStats | null>(null); // null until the saved stats arrive
-  const pending = useRef<RoundRecord[]>([]); // rounds finished before loading completed
+  // The loaded stats and any rounds waiting for them; the rules live in syncStats
+  const sync = useRef<StatsSync>(initialStatsSync);
 
-  // Each save writes the whole document, so a failed save is fixed by the next one
-  const commit = useCallback(
-    (next: AccountStats) => {
-      current.current = next;
-      setStats(next);
-      saveStats(uid, next).then(
-        () => setStatus("ready"),
-        () => setStatus("saveError"),
-      );
+  // Applies one event, shows the result, and saves if the saved data changed.
+  // Each save writes the whole document, so a failed save is fixed by the next one.
+  const apply = useCallback(
+    (event: StatsSyncEvent) => {
+      const { sync: next, save } = syncStats(sync.current, event);
+      sync.current = next;
+      if (next.stats) setStats(next.stats);
+      if (save) {
+        saveStats(uid, save).then(
+          () => setStatus("ready"),
+          () => setStatus("saveError"),
+        );
+      } else if (event.type === "loaded") {
+        setStatus("ready");
+      }
     },
     [uid],
   );
 
-  // Load the saved stats once, then add any rounds that finished while loading
+  // Load the saved stats once; syncStats adds any rounds that finished while loading
   useEffect(() => {
     let cancelled = false;
     loadStats(uid).then(
       (saved) => {
-        if (cancelled) return;
-        const queued = pending.current;
-        pending.current = [];
-        if (queued.length > 0) commit(queued.reduce(recordRound, saved));
-        else {
-          current.current = saved;
-          setStats(saved);
-          setStatus("ready");
-        }
+        if (!cancelled) apply({ type: "loaded", saved });
       },
       () => {
         if (!cancelled) setStatus("loadError");
@@ -50,19 +51,10 @@ export function useAccountStats(uid: string) {
     return () => {
       cancelled = true;
     };
-  }, [uid, commit]);
+  }, [uid, apply]);
 
-  const record = useCallback(
-    (round: RoundRecord) => {
-      if (current.current) commit(recordRound(current.current, round));
-      else pending.current.push(round);
-    },
-    [commit],
-  );
-
-  const reset = useCallback(() => {
-    if (current.current) commit(emptyAccountStats);
-  }, [commit]);
+  const record = useCallback((round: RoundRecord) => apply({ type: "record", round }), [apply]);
+  const reset = useCallback(() => apply({ type: "reset" }), [apply]);
 
   return { stats, status, record, reset };
 }
