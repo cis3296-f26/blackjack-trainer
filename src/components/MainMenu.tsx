@@ -11,7 +11,6 @@ export default function MainMenu({
   onStartTrainer,
   onShowStats,
 }: MainMenuProps) {
-  onShowStats;
   return (
     <section className="main-menu" aria-labelledby="main-menu-heading">
       <div className="main-menu__intro">
@@ -70,6 +69,16 @@ export default function MainMenu({
           </button>
         </article>
       </div>
+
+      {onShowStats && (
+        <button
+          type="button"
+          className="button button--secondary"
+          onClick={onShowStats}
+        >
+          Your Stats
+        </button>
+      )}
     </section>
   );
 }
