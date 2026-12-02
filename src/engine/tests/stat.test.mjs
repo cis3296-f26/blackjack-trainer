@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { loadEngine } from './loadEngine.mjs';
-import { deck, deal, withRules } from './helpers.mjs';
+import { deck, deal, frozen, withRules } from './helpers.mjs';
 
 const { gameReducer, initialState } = await loadEngine('game');
 const {
@@ -10,15 +10,6 @@ const {
 
 const hand = (result, bet = 25, doubled = false, blackjackPayout = '3:2') => ({ result, bet, doubled, blackjackPayout });
 const recordAll = (hands, start = stats_initalizer) => hands.reduce(hand_record, start);
-// Deep-frozen copy, so any attempt to modify it throws (modules run in strict mode)
-const frozen = (value) => {
-  const copy = structuredClone(value);
-  const freeze = (object) => {
-    Object.values(object).forEach((child) => { if (child && typeof child === 'object') freeze(child); });
-    return Object.freeze(object);
-  };
-  return freeze(copy);
-};
 // Plays one more round at the same bet with a stacked deck, ending it with the given action
 const rebet = (state, ranks, action = 'STAND') => {
   const dealt = gameReducer(state, { type: 'REBET_AND_DEAL', deck: deck(...ranks) });

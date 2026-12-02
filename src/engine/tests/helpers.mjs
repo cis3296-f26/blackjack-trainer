@@ -13,6 +13,15 @@ export const filler = (n = 30) => deck(...Array(n).fill('2'));
 export const deal = (ranks, amount = 25) =>
   gameReducer(gameReducer(initialState, { type: 'PLACE_BET', amount }), { type: 'DEAL', deck: deck(...ranks) });
 
+// Deep-frozen copy, so any attempt to modify it throws (modules run in strict mode)
+export const frozen = (value) => {
+  const freeze = (object) => {
+    Object.values(object).forEach((child) => { if (child && typeof child === 'object') freeze(child); });
+    return Object.freeze(object);
+  };
+  return freeze(structuredClone(value));
+};
+
 // Initial state with some house rules changed
 export const withRules = (changes) =>
   gameReducer(initialState, { type: 'SET_HOUSE_RULES', rules: { ...initialState.rules, ...changes } });
