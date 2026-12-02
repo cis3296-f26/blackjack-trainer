@@ -1,13 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { moduleUrl } from './load-module.mjs';
+import { loadEngine } from './loadEngine.mjs';
+import { deck, deal, withRules } from './helpers.mjs';
 
-const { gameReducer, initialState, openingWager, canRebet, canDouble, canSplit, canSurrender, returnedChips, settleRoundBet } = await import(await moduleUrl(new URL('../game.ts', import.meta.url)));
-const { shoeStatus, resultReason } = await import(await moduleUrl(new URL('../presentation.ts', import.meta.url)));
-const { createShoe } = await import(await moduleUrl(new URL('../shoe.ts', import.meta.url)));
-const card = rank => ({ rank, suit: '♠' });
-const deck = (...ranks) => ranks.map(card);
-const deal = (ranks, amount = 25) => gameReducer(gameReducer(initialState, { type: 'PLACE_BET', amount }), { type: 'DEAL', deck: deck(...ranks) });
+const { gameReducer, initialState, openingWager, canRebet, canDouble, canSplit, canSurrender, returnedChips, settleRoundBet } = await loadEngine('game');
+const { shoeStatus, resultReason } = await loadEngine('presentation');
+const { createShoe } = await loadEngine('shoe');
 const finished = () => gameReducer(deal(['10', '10', '10', '8']), { type: 'STAND' });
 
 test('a win reports net profit and returned stake independently of the next bet', () => {
@@ -125,8 +123,6 @@ test('result reasons cover busts, dealer blackjack, and tied blackjacks', () => 
   assert.equal(resultReason({ ...initialState, playerHand: deck('10', '9'), dealerHand: deck('A', 'K') }), 'The dealer has blackjack.');
   assert.equal(resultReason({ ...initialState, playerHand: deck('A', '10'), dealerHand: deck('A', 'K') }), 'You and the dealer both have blackjack.');
 });
-
-const withRules = (changes) => gameReducer(initialState, { type: 'SET_HOUSE_RULES', rules: { ...initialState.rules, ...changes } });
 
 test('blackjack pays the table payout in settlement and the round summary', () => {
   const sixFive = withRules({ blackjackPayout: '6:5' });

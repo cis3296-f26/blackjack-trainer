@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { loadEngine } from './loadEngine.mjs';
+import { card } from './helpers.mjs';
 
 const { analyzeHand } = await loadEngine('strategy');
 const { initialState, canDouble, canSplit, canSurrender } = await loadEngine('game');
-const card = (rank) => ({ rank, suit: '♠' });
 const near = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-10);
 const sumTo1 = (probs) => near(probs.reduce((a, b) => a + b, 0), 1);
 
