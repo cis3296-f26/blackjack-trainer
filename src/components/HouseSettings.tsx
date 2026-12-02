@@ -218,6 +218,20 @@ export default function HouseSettings({
               disabled={!canEdit}
               onSelect={(dealerHitsSoft17) => set({ dealerHitsSoft17 })}
             />
+            <ChoiceGroup
+              label="Blackjack check"
+              choices={[
+                { value: true, label: 'Peek before play' },
+                { value: false, label: 'No hole card (ENHC)' },
+              ]}
+              value={rules.dealerPeeks}
+              disabled={!canEdit}
+              onSelect={(dealerPeeks) => set({ dealerPeeks })}
+            />
+            <p className="house-settings__help">
+              No hole card: dealer blackjack loses all wagers, including doubles and splits.
+              Late surrender is unavailable against an ace or ten-value upcard.
+            </p>
           </section>
 
           <section className="house-settings__section">

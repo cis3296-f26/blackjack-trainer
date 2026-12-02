@@ -50,6 +50,7 @@ function describeRules(rules: HouseRules) {
       ? "Dealer hits soft 17"
       : "Dealer stands on all 17s",
     payout: `Blackjack pays ${rules.blackjackPayout}`,
+    blackjackCheck: rules.dealerPeeks ? 'Dealer peeks for blackjack' : 'No hole card; all wagers lose to dealer blackjack',
     doubleOn,
     felt: `BLACKJACK PAYS ${rules.blackjackPayout.replace(":", " TO ")}`,
   };
@@ -180,12 +181,7 @@ export function GameTable({
 
   const header = (
     <header className="app-header">
-      <h1>
-        <span className="app-header__suit" aria-hidden="true">
-          ♠
-        </span>{" "}
-        {screen === "trainer" ? "Basic Strategy Trainer" : "Blackjack Trainer"}
-      </h1>
+      <h1><span className="app-header__suit" aria-hidden="true">♠</span> {screen === 'trainer' ? 'Strategy & Counting' : 'Blackjack Trainer'}</h1>
       <nav className="app-header__actions" aria-label="Table and account">
         {screen !== "menu" && (
           <>
@@ -246,6 +242,7 @@ export function GameTable({
       <span>{ruleText.dealer}</span>
       <span>{ruleText.payout}</span>
       <span>{ruleText.doubleOn}</span>
+      <span>{ruleText.blackjackCheck}</span>
     </div>
   );
 

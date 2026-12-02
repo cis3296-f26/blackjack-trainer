@@ -1,10 +1,11 @@
 import { useMemo, useState } from 'react';
-import { canDouble, canSplit, canSurrender, type GameState } from '../engine/game';
-import { analyzeHand, type Outcome } from '../engine/strategy';
+import type { GameState } from '../engine/game';
+import { analyzeGameState, type Outcome } from '../engine/strategy';
+import { reshuffleThreshold } from '../engine/rules';
 import './Hint.css';
 
 const names = { hit: 'Hit', stand: 'Stand', double: 'Double', split: 'Split', surrender: 'Surrender' };
-const pct = (value: number) => `${Math.round(value * 100)}%`;
+const pct = (value: number) => `${(value * 100).toFixed(1)}%`;
 
 function OutcomeRow({ label, outcome, best }: { label: string; outcome: Outcome; best: boolean }) {
   return (
@@ -19,13 +20,10 @@ function OutcomeRow({ label, outcome, best }: { label: string; outcome: Outcome;
 export default function Hint({ state }: { state: GameState }) {
   const [open, setOpen] = useState(false);
   const available = state.phase === 'playerTurn';
-  const doubleAvailable = canDouble(state);
-  const splitAvailable = canSplit(state);
-  const surrenderAvailable = canSurrender(state);
   // Strategy calculation is deferred until the player requests help.
   const analysis = useMemo(() => open && available
-    ? analyzeHand(state.playerHand, state.dealerHand[0], state.rules, doubleAvailable, splitAvailable, surrenderAvailable)
-    : null, [open, available, state.playerHand, state.dealerHand, doubleAvailable, splitAvailable, surrenderAvailable, state.rules]);
+    ? analyzeGameState(state)
+    : null, [open, available, state]);
 
   return (
     <aside className="practice-panel" aria-label="Practice help">
@@ -41,7 +39,7 @@ export default function Hint({ state }: { state: GameState }) {
       {open && analysis && (
         <div className="hint-content" id="hint-content">
           <p className="hint-recommendation" role="status">Recommended <strong>{names[analysis.recommended]}</strong></p>
-          <p>This move has the highest expected return for your hand and the dealer’s visible card.</p>
+          <p>This move has the highest estimated return under your table rules and available actions.</p>
           <details className="hint-comparison">
             <summary>Compare moves</summary>
             <div className="hint-table-scroll" role="region" aria-label="Move probabilities" tabIndex={0}>
@@ -58,8 +56,20 @@ export default function Hint({ state }: { state: GameState }) {
               </table>
             </div>
             <p>EV is the average profit per original chip bet over many similar hands. A higher value is better; no move guarantees a win.</p>
-            {analysis.split && <p>Split EV covers both bets; percentages are per hand. This estimate assumes no doubles after splitting and ignores cards drawn by the other hand. Split aces receive one card.</p>}
-            {analysis.surrender && <p>Surrender EV assumes half your bet is returned. Actual refunds round down to whole chips.</p>}
+            {analysis.split && <p>Split EV covers both starting bets and includes eligible doubles after splitting. Percentages are per hand. This estimate treats the hands independently and does not model cards consumed or bankroll spent by the other hand. Split aces receive one card; split 21 pays 1:1.</p>}
+            {analysis.surrender && <p>Surrender returns half your bet, rounded down to whole chips. EV includes this rounding when betting.</p>}
+            <p>{state.rules.numDecks} decks; dealer {state.rules.dealerHitsSoft17 ? 'hits' : 'stands on'} soft 17; blackjack pays {state.rules.blackjackPayout}; double on {state.rules.doubleOn === 'any' ? 'any two cards' : state.rules.doubleOn}.</p>
+            <p>{state.rules.dealerPeeks
+              ? 'Dealer probabilities assume the peek has ruled out blackjack.'
+              : 'No hole card: dealer blackjack remains possible and loses all double and split wagers. Late surrender is unavailable against an ace or ten-value upcard.'}</p>
+            <p>Basic strategy uses a fresh shoe minus the cards visible in this round. Earlier rounds are not counted. Penetration ({Math.round(state.rules.penetration * 100)}%) controls reshuffling at {reshuffleThreshold(state.rules)} cards remaining; it does not directly change these probabilities.</p>
+            <table>
+              <caption>Dealer final outcomes</caption>
+              <thead><tr><th scope="col">Result</th><th scope="col">Chance</th></tr></thead>
+              <tbody>{['17', '18', '19', '20', '21 (not blackjack)', 'Bust', 'Blackjack'].map((label, index) => (
+                <tr key={label}><th scope="row">{label}</th><td>{pct(analysis.dealerOutcomes[index])}</td></tr>
+              ))}</tbody>
+            </table>
           </details>
         </div>
       )}

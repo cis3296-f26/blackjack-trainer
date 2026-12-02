@@ -109,13 +109,14 @@ export function canSplit(state: GameState): boolean {
     covers(state, state.currentBet);
 }
 
-// Late surrender: give up the first two cards for half the bet back. A dealer blackjack
-// ends the hand at the deal, so surrender is never offered against one. Not after a split.
+// Late surrender requires dealer blackjack to be ruled out. Under ENHC it is
+// unavailable against an ace or ten upcard. Never offered after a split.
 export function canSurrender(state: GameState): boolean {
   return (
     state.phase === 'playerTurn' &&
     state.playerHand.length === 2 &&
-    state.splitHands.length === 0
+    state.splitHands.length === 0 &&
+    (state.rules.dealerPeeks || !['A', '10', 'J', 'Q', 'K'].includes(state.dealerHand[0]?.rank))
   );
 }
 
@@ -325,10 +326,10 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
       )
         return state;
 
-      // Deal in casino order: player, dealer, player, dealer
+      // ENHC deals no hole card until the player finishes.
       let deck = usesFreshShoe(state, action.deck) ? action.deck : state.deck;
       const dealt: Card[] = [];
-      for (let i = 0; i < 4; i++) {
+      for (let i = 0; i < (state.rules.dealerPeeks ? 4 : 3); i++) {
         const { card, rest } = draw(deck);
         dealt.push(card);
         deck = rest;
@@ -339,7 +340,7 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
         playerHand: [dealt[0], dealt[2]],
         splitHands: [],
         activeHandIndex: 0,
-        dealerHand: [dealt[1], dealt[3]],
+        dealerHand: state.rules.dealerPeeks ? [dealt[1], dealt[3]] : [dealt[1]],
         phase: "playerTurn",
         result: null,
         balance: state.balance,
@@ -353,7 +354,12 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
         rules: state.rules,
       };
 
-      // A blackjack on either side ends the hand immediately
+      // Resolve a player natural against the dealer's second card under ENHC.
+      if (!state.rules.dealerPeeks && isBlackjack(next.playerHand)) {
+        const second = draw(next.deck);
+        return finish({ ...next, deck: second.rest, dealerHand: [...next.dealerHand, second.card] });
+      }
+      // With a peek, dealer blackjack is resolved before any extra wagers.
       if (isBlackjack(next.playerHand) || isBlackjack(next.dealerHand))
         return finish(next);
       return next;
