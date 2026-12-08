@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "test": "node --test src/engine/tests/*.test.mjs",
+    "test:coverage": "node --test --experimental-test-coverage --test-coverage-exclude=\"src/engine/tests/**\" src/engine/tests/*.test.mjs",
     "dev": "vite",
     "build": "tsc -b && vite build",
     "lint": "oxlint",

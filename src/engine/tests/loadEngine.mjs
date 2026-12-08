@@ -1,15 +1,14 @@
 // Transpiles every engine .ts file into a temp folder so tests can import modules that import
 // each other (e.g. game.ts -> rules.ts -> shoe.ts). Relative imports get a .js extension so
 // Node's ESM loader can resolve them.
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import ts from 'typescript';
 
 const engineDir = fileURLToPath(new URL('..', import.meta.url));
-const outDir = mkdtempSync(join(tmpdir(), 'bjt-engine-'));
-process.on('exit', () => rmSync(outDir, { recursive: true, force: true }));
+const outDir = join(engineDir, '.test-dist');
+mkdirSync(outDir, { recursive: true });
 
 for (const file of readdirSync(engineDir).filter((f) => f.endsWith('.ts'))) {
     const source = readFileSync(join(engineDir, file), 'utf8');

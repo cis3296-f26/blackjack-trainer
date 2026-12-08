@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { moduleUrl } from './load-module.mjs';
+import { loadEngine } from './loadEngine.mjs';
 
 const {
   profit_hand, hand_record, recordRound, roundRecord, normalizeAccountStats,
   stats_initalizer, emptyAccountStats,
-} = await import(await moduleUrl(new URL('../stat.ts', import.meta.url)));
-const { gameReducer, initialState } = await import(await moduleUrl(new URL('../game.ts', import.meta.url)));
+} = await loadEngine('stat');
+const { gameReducer, initialState } = await loadEngine('game');
 
 const card = rank => ({ rank, suit: '♠' });
 const deck = (...ranks) => ranks.map(card);
