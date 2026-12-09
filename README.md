@@ -8,6 +8,10 @@ Blackjack Trainer is a web app for learning and practicing blackjack in your bro
 
 Play it in your browser, no install needed: https://relaxed-smakager-47ce0e.netlify.app/
 
+## Test Credentials
+email: test@gmail.com
+password: password
+
 ## Installation Instructions
 
 1. Install [Node.js](https://nodejs.org/) version 20.19 or newer. npm comes with it.
